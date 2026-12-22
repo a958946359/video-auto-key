@@ -1,7 +1,7 @@
 {
   "id": "video-auto-key",
   "name": "视频自动抠图",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "kind": "feature",
   "apiVersion": 1,
   "author": {
@@ -9,7 +9,7 @@
   },
   "icon": "icon.png",
   "defaultEnabled": true,
-  "description": "视频卡悬浮栏「自动抠图」：调用已安装的 H3 Transparent Video - SatoDive 节点，把纯色背景视频一键转为带真 alpha 的 WebM 透明视频子卡。",
+  "description": "视频卡悬浮栏「自动抠图」：调用已安装的 H3 Transparent Video - SatoDive 节点，把纯色背景视频一键转为带真 alpha 的 WebM 透明视频子卡；参数窗口内置遮罩画板，可手绘保留区 keep_mask 与清除区 garbage_mask。",
   "engines": {
     "canvas": ">=0.24",
     "gateway": ">=0.24"

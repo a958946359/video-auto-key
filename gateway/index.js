@@ -38,6 +38,13 @@ function collectH3tv(item) {
     return null;
 }
 
+const MASK_FIELDS = ["keep_mask", "garbage_mask"];
+
+function isPngBuffer(buffer) {
+    return Buffer.isBuffer(buffer) && buffer.length > 8
+        && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+}
+
 export function apply(ctx) {
     const runtime = ctx.gateway.videos.getRuntime();
     const router = ctx.gateway.createRouter();
@@ -55,9 +62,22 @@ export function apply(ctx) {
     router.post("/v1/videos/auto-key", runtime.upload.any(), async (req, res) => {
         const body = req.body || {};
         const files = Array.isArray(req.files) ? req.files : [];
-        const source = files.find((f) => f?.buffer && (
+        const mediaFiles = files.filter((f) => f?.buffer && !MASK_FIELDS.includes(f.fieldname));
+        const masks = {};
+        for (const field of MASK_FIELDS) {
+            const file = files.find((f) => f?.fieldname === field && f.buffer && f.buffer.length > 0);
+            if (!file) continue;
+            if (!isPngBuffer(file.buffer)) {
+                throw new runtime.HttpError(`遮罩 ${field} 必须是 PNG 图片（白=生效区域，黑=不生效）`, {
+                    status: 400,
+                    code: "invalid_mask",
+                });
+            }
+            masks[field] = file;
+        }
+        const source = mediaFiles.find((f) => (
             /^videos?(\[\])?$/i.test(f.fieldname || "") || String(f.mimetype || "").startsWith("video/")
-        )) || files.find((f) => f?.buffer);
+        )) || mediaFiles[0];
         if (!source) {
             throw new runtime.HttpError("自动抠图缺少输入视频", { status: 400, code: "missing_input_video" });
         }
@@ -98,6 +118,8 @@ export function apply(ctx) {
                 video: source.originalname || "input.mp4",
                 backdrop: params.backdrop,
                 output_format: params.output_format,
+                keep_mask: Boolean(masks.keep_mask),
+                garbage_mask: Boolean(masks.garbage_mask),
             },
         });
 
@@ -117,6 +139,23 @@ export function apply(ctx) {
                     inputs: { ...params, filename: `autokey_${task.id.replace(/[^a-zA-Z0-9_]/g, "_")}`, video: ["1", 0] },
                 },
             };
+            let nextId = 3;
+            for (const field of MASK_FIELDS) {
+                const maskFile = masks[field];
+                if (!maskFile) continue;
+                progress?.({ phase: "uploading", progress: 0.06 });
+                const uploadedMask = await comfy.uploadImage(
+                    maskFile.buffer,
+                    `autokey-${task.id}-${field}.png`,
+                    maskFile.mimetype || "image/png"
+                );
+                const maskPath = uploadedMask.subfolder ? `${uploadedMask.subfolder}/${uploadedMask.name}` : uploadedMask.name;
+                const loadId = String(nextId++);
+                const maskId = String(nextId++);
+                workflow[loadId] = { class_type: "LoadImage", inputs: { image: maskPath } };
+                workflow[maskId] = { class_type: "ImageToMask", inputs: { image: [loadId, 0], channel: "red" } };
+                workflow["2"].inputs[field] = [maskId, 0];
+            }
             const submitted = await comfy.submit(workflow, { signal, requestId: req.id, clientId: `autokey-${task.id}` });
             const promptId = submitted.promptId;
             progress?.({ promptId, phase: "keying", progress: 0.1 });

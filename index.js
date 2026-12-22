@@ -18,6 +18,10 @@ function useEffect(...args) {
     return runtime().React.useEffect(...args);
 }
 
+function useRef(...args) {
+    return runtime().React.useRef(...args);
+}
+
 function icon(name) {
     const Icon = runtime()?.lucide?.[name];
     return Icon ? h(Icon, { className: "size-4" }) : "•";
@@ -90,6 +94,307 @@ const DEFAULT_PARAMS = {
 
 let lastParams = { ...DEFAULT_PARAMS };
 
+function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCancel }) {
+    const { Button, Slider } = getAntd();
+    const baseRef = useRef(null);
+    const paintRef = useRef(null);
+    const drawingRef = useRef(false);
+    const lastRef = useRef(null);
+    const toolsRef = useRef({ brush: 36, erase: false });
+    const [brush, setBrush] = useState(36);
+    const [erase, setErase] = useState(false);
+    const [status, setStatus] = useState("loading");
+    const [error, setError] = useState("");
+    toolsRef.current.brush = brush;
+    toolsRef.current.erase = erase;
+    const rgb = layer === "keep" ? [34, 197, 94] : [239, 68, 68];
+    const color = layer === "keep" ? "#22c55e" : "#ef4444";
+
+    useEffect(() => {
+        let cancelled = false;
+        let done = false;
+        const base = baseRef.current;
+        const paint = paintRef.current;
+        if (!base || !paint) return;
+        setStatus("loading");
+        setError("");
+        const video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "auto";
+        let released = false;
+        const release = () => {
+            if (released) return;
+            released = true;
+            try {
+                video.removeAttribute("src");
+                video.load();
+            } catch (e) {
+                /* ignore */
+            }
+        };
+        const fail = (message) => {
+            if (cancelled || done) return;
+            done = true;
+            release();
+            setStatus("error");
+            setError(message);
+        };
+        const timer = setTimeout(() => {
+            if (!cancelled && !done) fail("读取视频画面超时");
+        }, 15000);
+        const restoreInitial = () => {
+            if (cancelled) return;
+            if (!initialMask) {
+                setStatus("ready");
+                return;
+            }
+            const img = new Image();
+            img.onload = () => {
+                if (cancelled) return;
+                try {
+                    const w = base.width;
+                    const h = base.height;
+                    const tmp = document.createElement("canvas");
+                    tmp.width = w;
+                    tmp.height = h;
+                    const tctx = tmp.getContext("2d", { willReadFrequently: true });
+                    tctx.drawImage(img, 0, 0, w, h);
+                    const data = tctx.getImageData(0, 0, w, h).data;
+                    const pctx = paint.getContext("2d");
+                    const out = pctx.createImageData(w, h);
+                    for (let i = 0; i < data.length; i += 4) {
+                        const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+                        const painted = layer === "keep" ? lum >= 128 : lum < 128;
+                        if (painted && data[i + 3] >= 100) {
+                            out.data[i] = rgb[0];
+                            out.data[i + 1] = rgb[1];
+                            out.data[i + 2] = rgb[2];
+                            out.data[i + 3] = 255;
+                        }
+                    }
+                    pctx.putImageData(out, 0, 0);
+                } catch (e) {
+                    console.error("[video-auto-key] restore mask failed", e);
+                }
+                setStatus("ready");
+            };
+            img.onerror = () => {
+                if (!cancelled) setStatus("ready");
+            };
+            img.src = initialMask;
+        };
+        const drawFrame = () => {
+            if (cancelled || done) return;
+            const w = video.videoWidth;
+            const h = video.videoHeight;
+            if (!w || !h) {
+                fail("无法读取视频分辨率");
+                return;
+            }
+            try {
+                base.width = w;
+                base.height = h;
+                paint.width = w;
+                paint.height = h;
+                base.getContext("2d").drawImage(video, 0, 0, w, h);
+            } catch (e) {
+                fail("无法绘制源视频画面：" + (e instanceof Error ? e.message : String(e)));
+                return;
+            }
+            done = true;
+            clearTimeout(timer);
+            release();
+            restoreInitial();
+        };
+        video.addEventListener("loadedmetadata", () => {
+            if (cancelled || done) return;
+            const duration = Number.isFinite(video.duration) ? video.duration : 0;
+            const limit = Math.max(0, duration - 0.05);
+            const target = Math.max(0, Math.min(Number(frameTime) || 0, limit));
+            if (target > 0.01) {
+                video.addEventListener("seeked", drawFrame, { once: true });
+                try {
+                    video.currentTime = target;
+                } catch (e) {
+                    drawFrame();
+                }
+            } else if (video.readyState >= 2) {
+                drawFrame();
+            } else {
+                video.addEventListener("loadeddata", drawFrame, { once: true });
+            }
+        }, { once: true });
+        video.addEventListener("error", () => fail("读取源视频画面失败（网络或跨域限制）"), { once: true });
+        video.src = src;
+        try {
+            video.load();
+        } catch (e) {
+            /* ignore */
+        }
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+            release();
+        };
+    }, [src, layer, initialMask, frameTime]);
+
+    const posFromEvent = (e) => {
+        const canvas = paintRef.current;
+        const rect = canvas.getBoundingClientRect();
+        const sx = rect.width > 0 ? canvas.width / rect.width : 1;
+        const sy = rect.height > 0 ? canvas.height / rect.height : 1;
+        return { x: (e.clientX - rect.left) * sx, y: (e.clientY - rect.top) * sy };
+    };
+    const stroke = (from, to) => {
+        const canvas = paintRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext("2d");
+        const tools = toolsRef.current;
+        const size = Math.max(1, Number(tools.brush) || 1);
+        ctx.save();
+        ctx.globalCompositeOperation = tools.erase ? "destination-out" : "source-over";
+        ctx.fillStyle = tools.erase ? "#000000" : color;
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = size;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.arc(to.x, to.y, size / 2, 0, Math.PI * 2);
+        ctx.fill();
+        if (from) {
+            ctx.beginPath();
+            ctx.moveTo(from.x, from.y);
+            ctx.lineTo(to.x, to.y);
+            ctx.stroke();
+        }
+        ctx.restore();
+    };
+    const onPointerDown = (e) => {
+        if (status !== "ready") return;
+        e.preventDefault();
+        const canvas = paintRef.current;
+        try {
+            canvas.setPointerCapture(e.pointerId);
+        } catch (err) {
+            /* ignore */
+        }
+        drawingRef.current = true;
+        const p = posFromEvent(e);
+        lastRef.current = p;
+        stroke(null, p);
+    };
+    const onPointerMove = (e) => {
+        if (!drawingRef.current) return;
+        e.preventDefault();
+        const p = posFromEvent(e);
+        stroke(lastRef.current, p);
+        lastRef.current = p;
+    };
+    const onPointerUp = (e) => {
+        if (!drawingRef.current) return;
+        drawingRef.current = false;
+        lastRef.current = null;
+        try {
+            paintRef.current.releasePointerCapture(e.pointerId);
+        } catch (err) {
+            /* ignore */
+        }
+    };
+    const clearAll = () => {
+        const c = paintRef.current;
+        if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
+    };
+    const apply = () => {
+        const paint = paintRef.current;
+        if (!paint || !paint.width) {
+            onApply(layer, null);
+            return;
+        }
+        const w = paint.width;
+        const h = paint.height;
+        const pixels = paint.getContext("2d").getImageData(0, 0, w, h).data;
+        const out = new ImageData(w, h);
+        let any = false;
+        for (let i = 0; i < pixels.length; i += 4) {
+            const alpha = pixels[i + 3];
+            if (alpha >= 32) any = true;
+            // keep_mask：白=强制不透明。garbage_mask 在节点里是“白=允许保留，黑=强制清除”，
+            // 画板里用户涂的是“要清除的区域”，所以导出时反转成 255 - alpha。
+            const v = layer === "keep"
+                ? (alpha >= 16 ? alpha : 0)
+                : (alpha >= 16 ? 255 - alpha : 255);
+            out.data[i] = v;
+            out.data[i + 1] = v;
+            out.data[i + 2] = v;
+            out.data[i + 3] = 255;
+        }
+        if (!any) {
+            onApply(layer, null);
+            return;
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext("2d").putImageData(out, 0, 0);
+        onApply(layer, canvas.toDataURL("image/png"));
+    };
+    const frameStyle = {
+        position: "relative",
+        width: "100%",
+        borderRadius: 16,
+        overflow: "hidden",
+        background: "#000",
+        border: `1px solid ${theme.node.stroke}`,
+    };
+    const overlay = {
+        position: "absolute",
+        left: 0,
+        top: 0,
+        width: "100%",
+        height: "auto",
+        opacity: 0.55,
+        touchAction: "none",
+        cursor: status === "ready" ? "crosshair" : "default",
+    };
+    const statusText = status === "error" ? error : "正在读取画面…";
+    return h("div", { className: "space-y-3" },
+        h("div", { style: { fontSize: 12, color: theme.node.text, lineHeight: "20px" } },
+            layer === "keep"
+                ? "保留区遮罩 keep_mask：涂抹需要强制不透明的区域（如与背景同色而出现破洞的主体部位）。"
+                : "清除区 garbage_mask：涂抹要强制透明清除的区域（如背景残留、杂物），其余区域保持不动。"
+        ),
+        h("div", { style: frameStyle },
+            h("canvas", { ref: baseRef, style: { display: "block", width: "100%", height: "auto" } }),
+            h("canvas", {
+                ref: paintRef,
+                onPointerDown,
+                onPointerMove,
+                onPointerUp,
+                onPointerCancel: onPointerUp,
+                style: overlay,
+            }),
+            status !== "ready"
+                ? h("div", { style: { position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, textAlign: "center", color: status === "error" ? "#fca5a5" : "#e5e7eb", fontSize: 12, background: "rgba(0,0,0,0.6)" } }, statusText)
+                : null
+        ),
+        h("div", { className: "flex flex-wrap items-center gap-2" },
+            h(Button, { size: "small", type: erase ? "primary" : "default", onClick: () => setErase((v) => !v) }, erase ? "橡皮擦（开）" : "橡皮擦"),
+            h(Button, { size: "small", onClick: clearAll }, "清空"),
+            h("span", { style: { fontSize: 12, color: theme.node.muted, marginLeft: 6 } }, "笔刷大小"),
+            h("div", { style: { width: 180 } }, h(Slider, { min: 4, max: 200, step: 1, value: brush, onChange: (v) => setBrush(v) })),
+            h("span", { style: { fontSize: 12, color: theme.node.text, width: 44 } }, `${brush}px`)
+        ),
+        h("div", { style: { fontSize: 11, color: theme.node.muted, lineHeight: "18px" } },
+            "遮罩整段视频共用（静态）。可先在参数窗口把预览视频停到合适画面再点「绘制」。绿色画笔=强制保留不透明，红色画笔=强制透明清除。"
+        ),
+        h("div", { className: "flex justify-end gap-2" },
+            h(Button, { onClick: onCancel }, "返回"),
+            h(Button, { type: "primary", disabled: status !== "ready", onClick: apply }, "应用遮罩")
+        )
+    );
+}
+
 function AutoKeyDialog({ host, payload, open, close }) {
     const { Button, Modal, Select, Slider, Input, Switch } = getAntd();
     const Scissors = runtime()?.lucide?.Scissors;
@@ -98,8 +403,19 @@ function AutoKeyDialog({ host, payload, open, close }) {
     const theme = host.theme;
     const [params, setParams] = useState(() => ({ ...lastParams }));
     const [advanced, setAdvanced] = useState(false);
+    const [keepMask, setKeepMask] = useState(null);
+    const [garbageMask, setGarbageMask] = useState(null);
+    const [editLayer, setEditLayer] = useState(null);
+    const [editTime, setEditTime] = useState(0);
+    const previewRef = useRef(null);
     useEffect(() => {
-        if (open) setParams({ ...lastParams });
+        if (open) {
+            setParams({ ...lastParams });
+            setKeepMask(null);
+            setGarbageMask(null);
+            setEditLayer(null);
+            setEditTime(0);
+        }
     }, [open, nodeId]);
     if (!node) return null;
 
@@ -119,16 +435,37 @@ function AutoKeyDialog({ host, payload, open, close }) {
         })
     );
 
+    const startMaskEdit = (layer) => {
+        if (!node?.metadata?.content) return;
+        const video = previewRef.current;
+        setEditTime(video && Number.isFinite(video.currentTime) ? video.currentTime : 0);
+        setEditLayer(layer);
+    };
+    const maskRow = (layer, title, desc, value) => h("div", { key: layer, className: "flex items-center justify-between gap-2", style: { padding: "6px 0", borderTop: `1px solid ${theme.node.stroke}` } },
+        h("div", { style: { minWidth: 0 } },
+            h("div", { style: { fontSize: 12, color: theme.node.text } },
+                title,
+                h("span", { style: { fontSize: 11, marginLeft: 6, color: value ? "#22c55e" : theme.node.muted } }, value ? "已绘制" : "未设置")
+            ),
+            h("div", { style: { fontSize: 11, color: theme.node.muted } }, desc)
+        ),
+        h("div", { className: "flex shrink-0 items-center gap-1" },
+            h(Button, { size: "small", onClick: () => startMaskEdit(layer) }, value ? "编辑" : "绘制"),
+            value
+                ? h(Button, { size: "small", type: "link", danger: true, onClick: () => (layer === "keep" ? setKeepMask(null) : setGarbageMask(null)) }, "清除")
+                : null
+        )
+    );
     const run = () => {
         lastParams = { ...params };
         close();
-        void runAutoKey(node, host, params);
+        void runAutoKey(node, host, params, { keep: keepMask, garbage: garbageMask });
     };
 
     const children = [
         h("div", { className: "overflow-hidden rounded-2xl border bg-black", style: { borderColor: theme.node.stroke }, key: "preview" },
             hasVideo
-                ? h("video", { src: node.metadata.content, controls: true, playsInline: true, className: "max-h-[220px] w-full bg-black object-contain" })
+                ? h("video", { ref: previewRef, src: node.metadata.content, controls: true, playsInline: true, className: "max-h-[220px] w-full bg-black object-contain" })
                 : h("div", { className: "flex h-32 items-center justify-center text-xs", style: { color: theme.node.muted } }, "源视频还没有内容")
         ),
         h("div", { key: "backdrop" },
@@ -145,6 +482,14 @@ function AutoKeyDialog({ host, payload, open, close }) {
         h("div", { key: "format" },
             h("span", { style: labelStyle }, "输出格式"),
             h(Select, { style: { width: "100%" }, value: params.output_format, options: FORMAT_OPTIONS, onChange: (v) => set("output_format", v) })
+        ),
+        h("div", { key: "masks", className: "rounded-xl border p-3", style: { borderColor: theme.node.stroke } },
+            h("div", { style: { fontSize: 12, color: theme.node.muted, marginBottom: 2 } }, "遮罩（可选 · 静态）"),
+            h("div", { style: { fontSize: 11, color: theme.node.muted, lineHeight: "18px", marginBottom: 6 } },
+                "整段视频共用一张遮罩；在某个画面时刻涂抹后，所有帧都按同一区域生效。"
+            ),
+            maskRow("keep", "保留区 keep_mask", "强制不透明 · 保护与背景同色的部位", keepMask),
+            maskRow("garbage", "清除区 garbage_mask", "强制透明 · 清掉背景残留 / 杂物", garbageMask)
         ),
         sliderRow("screen_gain", "抠像强度（残留背景雾时调高）", 0.5, 2.0, 0.05, "主强度"),
         sliderRow("clip_black", "去雾阈值（清除残留薄雾）", 0, 0.5, 0.005),
@@ -199,6 +544,22 @@ function AutoKeyDialog({ host, payload, open, close }) {
         )
     );
 
+    const editor = editLayer
+        ? h(MaskPainter, {
+            key: `mask-${editLayer}`,
+            layer: editLayer,
+            theme,
+            src: node.metadata.content,
+            frameTime: editTime,
+            initialMask: editLayer === "keep" ? keepMask : garbageMask,
+            onApply: (layer, dataUrl) => {
+                if (layer === "keep") setKeepMask(dataUrl);
+                else setGarbageMask(dataUrl);
+                setEditLayer(null);
+            },
+            onCancel: () => setEditLayer(null),
+        })
+        : null;
     return h(Modal, {
         open: open && Boolean(node),
         onCancel: close,
@@ -209,10 +570,10 @@ function AutoKeyDialog({ host, payload, open, close }) {
         transitionName: "",
         maskTransitionName: "",
         title: h("span", { className: "flex items-center gap-2" }, Scissors ? h(Scissors, { className: "size-4" }) : null, "视频自动抠图"),
-    }, h("div", { className: "space-y-3", style: { color: theme.node.text } }, ...children));
+    }, editor || h("div", { className: "space-y-3", style: { color: theme.node.text } }, ...children));
 }
 
-async function createTask(host, source, params, signal) {
+async function createTask(host, source, params, masks, signal) {
     const response = await fetch(source, { signal });
     if (!response.ok) throw new Error(`读取源视频失败：HTTP ${response.status}`);
     const blob = await response.blob();
@@ -220,6 +581,12 @@ async function createTask(host, source, params, signal) {
     form.append("video", blob, "source.mp4");
     for (const [key, value] of Object.entries(params)) {
         form.append(key, String(value));
+    }
+    for (const field of ["keep_mask", "garbage_mask"]) {
+        const dataUrl = masks && (field === "keep_mask" ? masks.keep : masks.garbage);
+        if (!dataUrl) continue;
+        const maskResponse = await fetch(dataUrl, { signal });
+        form.append(field, await maskResponse.blob(), `${field}.png`);
     }
     const result = await fetch(`${gatewayBase(host)}/v1/videos/auto-key`, {
         method: "POST",
@@ -275,7 +642,7 @@ function fitWithin(width, height, maxWidth, maxHeight) {
     return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
 }
 
-async function runAutoKey(node, host, params) {
+async function runAutoKey(node, host, params, masks) {
     if (node?.type !== "video" || !node.metadata?.content) {
         host.notify("error", "请先选中一个有视频内容的卡片");
         return;
@@ -298,12 +665,17 @@ async function runAutoKey(node, host, params) {
     host.openPanel(childId);
     const job = host.jobs.start({ nodeId: childId, sourceNodeId: node.id });
     try {
-        const taskId = await createTask(host, node.metadata.content, params, job.signal);
+        const taskId = await createTask(host, node.metadata.content, params, masks, job.signal);
         host.updateMetadata(childId, {
             videoTaskId: taskId,
             videoTaskProvider: "openai",
             model: "h3-transparent-video",
-            params: { backdrop: params.backdrop, output_format: params.output_format },
+            params: {
+                backdrop: params.backdrop,
+                output_format: params.output_format,
+                keep_mask: Boolean(masks?.keep),
+                garbage_mask: Boolean(masks?.garbage),
+            },
         });
         const result = await waitForVideoTask(host, taskId, job.signal);
         const file = await host.uploadMedia(result.blob || result.url, "video");
@@ -337,7 +709,7 @@ async function runAutoKey(node, host, params) {
 
 export const id = "video-auto-key";
 export const name = "视频自动抠图";
-export const version = "1.0.3";
+export const version = "1.0.4";
 export const inject = ["canvas"];
 
 export function apply(ctx) {
