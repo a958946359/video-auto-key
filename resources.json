@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "packs": [
+    {
+      "id": "video-auto-key-deps",
+      "label": "视频自动抠图依赖",
+      "description": "H3 Transparent Video - SatoDive 节点（仅节点代码，不含权重）；安装后需重启 ComfyUI。",
+      "optional": false,
+      "autoRecommend": false,
+      "resources": ["h3-transparent-video-satodive"],
+      "workflows": [],
+      "workflowDependencies": {}
+    }
+  ],
+  "resources": [
+    {
+      "id": "h3-transparent-video-satodive",
+      "type": "node",
+      "label": "H3 Transparent Video - SatoDive",
+      "target": "custom_nodes/Minimax-H3-Transparent-Video",
+      "size": 56432,
+      "sha256": "ab0722e0b6ff5b70e9793bdf9e1c79d2725de4f17095e80b3ec65040f570eac6",
+      "license": "MIT",
+      "provides": ["H3TransparentVideo_SatoDive", "H3Shot_SatoDive"],
+      "sources": [
+        {
+          "url": "https://github.com/SatoDive/Minimax-H3-Transparent-Video/archive/refs/heads/main.zip",
+          "label": "GitHub"
+        }
+      ],
+      "note": "安装后需重启 ComfyUI；仅节点代码，不含权重；另需 ComfyUI 原生 LoadVideo 节点（>=0.47）。"
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "id": "video-auto-key",
+  "name": "视频自动抠图",
+  "version": "1.0.3",
+  "kind": "feature",
+  "format": "package",
+  "url": "https://github.com/a958946359/video-auto-key/archive/refs/heads/main.zip",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "author": {
+    "name": "灬麒麟",
+    "url": "https://github.com/a958946359"
+  },
+  "homepage": "https://github.com/a958946359/video-auto-key",
+  "icon": "https://github.com/a958946359/video-auto-key/blob/main/icon.png?raw=true",
+  "engines": {
+    "canvas": ">=0.24",
+    "gateway": ">=0.24",
+    "comfyui": ">=0.47"
+  },
+  "permissions": {
+    "network": ["gateway"],
+    "secrets": "none",
+    "storage": "plugin",
+    "fs": "none"
+  },
+  "changelog": "1.0.3 · 声明 H3 Transparent Video - SatoDive 节点依赖与缺依赖提示；视频卡悬浮栏「自动抠图」参数弹窗，输出 WebM VP9 alpha 透明视频",
+  "license": "MIT",
+  "trust": "community",
+  "summary": "给纯色背景视频一键抠图，输出带真 alpha 的透明 WebM，可调背景色、抠像强度与边缘参数。",
+  "description": "在视频卡悬浮工具条新增「自动抠图」入口。点击后弹出参数窗口（源视频预览、背景类型：自动识别/绿幕/蓝幕/黑底/白底/自定义颜色、输出格式、抠像强度、去雾阈值、实心阈值、去溢色、帧间平滑、边缘解算及高级参数），确认后在画布右侧生成透明视频子卡并自动连线、显示进度。\n\n底层调用 ComfyUI 中的 SatoDive / Minimax-H3-Transparent-Video 节点（H3TransparentVideo_SatoDive，Pro 版），链路为 LoadVideo → H3 Transparent Video，默认输出 WebM VP9 alpha（也支持 ProRes 4444 .mov、RGBA PNG 序列、QuickTime Animation）。节点已通过插件资源卡声明，缺失时会提示到资源中心安装并重启 ComfyUI。\n\n使用前提：输入视频须为纯色/绿幕/浅色均匀背景，复杂场景先生成纯色底素材再抠图。无额外 Python 依赖，不需要下载模型。",
+  "categories": ["视频", "编辑"],
+  "tags": ["H3", "透明视频", "抠图", "绿幕", "WebM", "alpha"],
+  "resources": ["h3-transparent-video-satodive"]
+}

@@ -1,0 +1,34 @@
+{
+  "id": "video-auto-key",
+  "name": "视频自动抠图",
+  "version": "1.0.3",
+  "kind": "feature",
+  "apiVersion": 1,
+  "author": {
+    "name": "灬麒麟"
+  },
+  "defaultEnabled": true,
+  "description": "视频卡悬浮栏「自动抠图」：调用已安装的 H3 Transparent Video - SatoDive 节点，把纯色背景视频一键转为带真 alpha 的 WebM 透明视频子卡。",
+  "engines": {
+    "canvas": ">=0.24",
+    "gateway": ">=0.24"
+  },
+  "client": {
+    "entry": "index.js",
+    "inject": ["canvas"]
+  },
+  "gateway": {
+    "entry": "gateway/index.js",
+    "inject": ["gateway"]
+  },
+  "contributes": {
+    "actions": ["video-auto-key.run"],
+    "resources": ["h3-transparent-video-satodive"]
+  },
+  "permissions": {
+    "network": ["gateway"],
+    "secrets": "none",
+    "storage": "plugin",
+    "fs": "none"
+  }
+}

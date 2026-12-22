@@ -1,0 +1,36 @@
+# 视频自动抠图（video-auto-key）
+
+无界画布（Infinite Canvas）第三方功能插件：在视频卡悬浮工具条新增「自动抠图」入口，调用已安装的 SatoDive `H3 Transparent Video` ComfyUI 节点，把纯色背景视频一键转为带真 alpha 的透明视频（默认 WebM VP9 alpha）。
+
+作者：灬麒麟
+
+## 功能
+
+- 视频卡悬浮栏「自动抠图」✂️，点击弹出参数窗口（源视频预览、背景类型、输出格式、抠像强度/去雾/实心阈值/去溢色/帧间平滑/边缘解算 + 高级参数）。
+- 确认后在画布右侧生成透明视频子卡，自动连线、显示进度与错误状态。
+- 底层链路：`comfy.uploadImage` → `LoadVideo` → `H3TransparentVideo_SatoDive`。
+- 缺依赖时通过 `/v1/videos/auto-key/ready` 检查并提示到资源中心安装，不静默失败。
+
+## 安装
+
+1. 将本仓库根目录的 `plugin.json`、`index.js`、`resources.json`、`gateway/` 打包为 zip（zip 根目录直接放文件，不包一层文件夹），在无界画布「节点插件」安装，或解压到 `comfyui-gateway/data/plugins/video-auto-key/`。
+2. 在资源中心安装 `h3-transparent-video-satodive` 资源卡（SatoDive / Minimax-H3-Transparent-Video 节点），并重启 ComfyUI。
+3. 需要 ComfyUI 0.47+（含原生 `LoadVideo` 节点）；节点为 Pro 版时支持 WebM VP9 alpha、ProRes 4444、RGBA PNG 序列等格式。
+
+## 使用前提
+
+输入视频须为纯色/绿幕/蓝幕/黑底/白底等均匀背景；复杂场景需先生成纯色底素材。本插件不做 AI 主体分割，也不下载模型权重。
+
+## 文件
+
+| 文件 | 说明 |
+|---|---|
+| `plugin.json` | 插件清单（id `video-auto-key`，1.0.3，含资源依赖声明） |
+| `index.js` | 客户端：视频卡悬浮动作 + 参数弹窗 |
+| `gateway/index.js` | 网关：`/v1/videos/auto-key` 与 `/v1/videos/auto-key/ready` |
+| `resources.json` | 节点依赖资源卡（schema 1，含真实 size/sha256/sources） |
+| `submission.json` | 无界画布市场投稿 JSON 模板 |
+
+## 许可
+
+MIT
