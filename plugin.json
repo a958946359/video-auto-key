@@ -7,6 +7,7 @@
   "author": {
     "name": "灬麒麟"
   },
+  "icon": "icon.png",
   "defaultEnabled": true,
   "description": "视频卡悬浮栏「自动抠图」：调用已安装的 H3 Transparent Video - SatoDive 节点，把纯色背景视频一键转为带真 alpha 的 WebM 透明视频子卡。",
   "engines": {
