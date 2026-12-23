@@ -30,12 +30,13 @@
 
 | 文件 | 说明 |
 |---|---|
-| `plugin.json` | 插件清单（id `video-auto-key`，1.0.7，含资源依赖声明） |
+| `plugin.json` | 插件清单（id `video-auto-key`，1.0.8，含资源依赖声明） |
 | `index.js` | 客户端：视频卡悬浮动作 + 参数弹窗 + 遮罩画板 |
 | `gateway/index.js` | 网关：`/v1/videos/auto-key`（可选 `keep_mask` / `garbage_mask` PNG 遮罩）与 `/v1/videos/auto-key/ready` |
 | `resources.json` | 节点依赖资源卡（schema 1，含真实 size/sha256/sources） |
 | `icon.png` | 插件图标（256×256） |
+| `LICENSE` | MIT 许可证与版权声明 |
 
 ## 许可
 
-MIT
+MIT（见 `LICENSE`）。
