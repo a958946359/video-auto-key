@@ -30,12 +30,18 @@
 
 | 文件 | 说明 |
 |---|---|
-| `plugin.json` | 插件清单（id `video-auto-key`，1.0.8，含资源依赖声明） |
+| `plugin.json` | 插件清单（id `video-auto-key`，1.0.9，含资源依赖声明） |
 | `index.js` | 客户端：视频卡悬浮动作 + 参数弹窗 + 遮罩画板 |
 | `gateway/index.js` | 网关：`/v1/videos/auto-key`（可选 `keep_mask` / `garbage_mask` PNG 遮罩）与 `/v1/videos/auto-key/ready` |
 | `resources.json` | 节点依赖资源卡（schema 1，含真实 size/sha256/sources） |
 | `icon.png` | 插件图标（256×256） |
 | `LICENSE` | MIT 许可证与版权声明 |
+
+## 版本记录
+
+- **1.0.9**：发行包下载地址迁移到魔搭社区数据集（`a958946359/video-auto-key`）；功能代码与 1.0.8 相同。
+- **1.0.8**：新增标准 MIT `LICENSE`；`defaultEnabled` 改为 `false`，安装后由用户手动启用。
+- **1.0.7**：遮罩封闭轮廓自动填充预览与圆形笔刷范围预览。
 
 ## 许可
 

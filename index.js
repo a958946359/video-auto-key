@@ -945,7 +945,7 @@ async function runAutoKey(node, host, params, masks) {
 
 export const id = "video-auto-key";
 export const name = "视频自动抠图";
-export const version = "1.0.8";
+export const version = "1.0.9";
 export const inject = ["canvas"];
 
 export function apply(ctx) {

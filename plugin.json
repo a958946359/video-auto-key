@@ -1,7 +1,7 @@
 {
   "id": "video-auto-key",
   "name": "视频自动抠图",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "kind": "feature",
   "apiVersion": 1,
   "author": {
