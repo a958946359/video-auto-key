@@ -94,10 +94,117 @@ const DEFAULT_PARAMS = {
 
 let lastParams = { ...DEFAULT_PARAMS };
 
+function analyzeMaskPixels(w, h, pixels) {
+    const total = w * h;
+    const painted = new Uint8Array(total);
+    const borderReach = new Uint8Array(total);
+    let any = false;
+    for (let p = 0, i = 3; p < total; p += 1, i += 4) {
+        if (pixels[i] >= 32) {
+            painted[p] = 1;
+            any = true;
+        }
+    }
+    if (!any) return { any: false, painted, borderReach, hasInner: false };
+    // 从画布四边对未涂抹区域做泛洪：能到达的是外部，不能到达的封闭区域是内部。
+    const queue = new Int32Array(total);
+    let head = 0;
+    let tail = 0;
+    const push = (idx) => {
+        if (idx < 0 || idx >= total || painted[idx] || borderReach[idx]) return;
+        borderReach[idx] = 1;
+        queue[tail++] = idx;
+    };
+    for (let x = 0; x < w; x += 1) {
+        push(x);
+        push((h - 1) * w + x);
+    }
+    for (let y = 0; y < h; y += 1) {
+        push(y * w);
+        push(y * w + w - 1);
+    }
+    while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % w;
+        const y = (idx - x) / w;
+        if (x > 0) push(idx - 1);
+        if (x < w - 1) push(idx + 1);
+        if (y > 0) push(idx - w);
+        if (y < h - 1) push(idx + w);
+    }
+    let hasInner = false;
+    for (let p = 0; p < total; p += 1) {
+        if (!painted[p] && !borderReach[p]) {
+            hasInner = true;
+            break;
+        }
+    }
+    return { any: true, painted, borderReach, hasInner };
+}
+
+function exportAutoMaskValue(layer, p, pixels, analysis) {
+    const alpha = pixels[p * 4 + 3];
+    if (layer === "keep") {
+        // keep_mask：白=强制不透明。封闭轮廓内部自动补满；外部未涂抹保持透明。
+        if (analysis.painted[p]) return alpha >= 16 ? alpha : 0;
+        return analysis.borderReach[p] ? 0 : 255;
+    }
+    if (analysis.hasInner) {
+        // garbage_mask：节点语义白=允许保留、黑=强制清除。画板红色=清除。
+        // 画出封闭轮廓时自动填充外部并清除：只有轮廓内部未被涂到的区域保持允许保留。
+        return (!analysis.painted[p] && !analysis.borderReach[p]) ? 255 : 0;
+    }
+    // 未形成封闭区域时沿用普通画笔：只清除红色涂抹处，其余保持不动。
+    return alpha >= 16 ? 255 - alpha : 255;
+}
+
+function renderMaskPreview(canvas, w, h, rawPixels, layer, rgb, analysis) {
+    const ctx = canvas.getContext("2d");
+    if (!analysis.any) {
+        ctx.clearRect(0, 0, w, h);
+        return;
+    }
+    const total = w * h;
+    const out = new ImageData(w, h);
+    for (let p = 0; p < total; p += 1) {
+        const i = p * 4;
+        if (layer === "keep") {
+            if (analysis.painted[p]) {
+                out.data[i] = rawPixels[i];
+                out.data[i + 1] = rawPixels[i + 1];
+                out.data[i + 2] = rawPixels[i + 2];
+                out.data[i + 3] = rawPixels[i + 3];
+            } else if (!analysis.borderReach[p]) {
+                // 实时显示：封闭轮廓内部补满不透明保留色。
+                out.data[i] = rgb[0];
+                out.data[i + 1] = rgb[1];
+                out.data[i + 2] = rgb[2];
+                out.data[i + 3] = 255;
+            }
+        } else if (analysis.hasInner) {
+            // 实时显示：封闭轮廓外部填满清除色并清除，只有圈内透明（保留）。
+            if (!(!analysis.painted[p] && !analysis.borderReach[p])) {
+                out.data[i] = rgb[0];
+                out.data[i + 1] = rgb[1];
+                out.data[i + 2] = rgb[2];
+                out.data[i + 3] = 255;
+            }
+        } else {
+            out.data[i] = rawPixels[i];
+            out.data[i + 1] = rawPixels[i + 1];
+            out.data[i + 2] = rawPixels[i + 2];
+            out.data[i + 3] = rawPixels[i + 3];
+        }
+    }
+    ctx.putImageData(out, 0, 0);
+}
+
 function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCancel }) {
     const { Button, Slider } = getAntd();
     const baseRef = useRef(null);
     const paintRef = useRef(null);
+    const rawRef = useRef(null);
+    const rawReadyRef = useRef(false);
     const drawingRef = useRef(false);
     const lastRef = useRef(null);
     const toolsRef = useRef({ brush: 36, erase: false });
@@ -105,6 +212,7 @@ function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCan
     const [erase, setErase] = useState(false);
     const [status, setStatus] = useState("loading");
     const [error, setError] = useState("");
+    const [cursor, setCursor] = useState({ visible: false, left: 0, top: 0, scale: 1 });
     toolsRef.current.brush = brush;
     toolsRef.current.erase = erase;
     const rgb = layer === "keep" ? [34, 197, 94] : [239, 68, 68];
@@ -118,6 +226,7 @@ function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCan
         if (!base || !paint) return;
         setStatus("loading");
         setError("");
+        rawReadyRef.current = false;
         const video = document.createElement("video");
         video.muted = true;
         video.playsInline = true;
@@ -246,33 +355,77 @@ function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCan
         const sy = rect.height > 0 ? canvas.height / rect.height : 1;
         return { x: (e.clientX - rect.left) * sx, y: (e.clientY - rect.top) * sy };
     };
+    const ensureRawCanvas = () => {
+        const paint = paintRef.current;
+        if (!paint || !paint.width || !paint.height) return null;
+        let raw = rawRef.current;
+        if (!raw) {
+            raw = document.createElement("canvas");
+            rawRef.current = raw;
+        }
+        if (raw.width !== paint.width) raw.width = paint.width;
+        if (raw.height !== paint.height) raw.height = paint.height;
+        if (!rawReadyRef.current) {
+            // 原始笔画单独保存，自动填充只改变显示/导出，不污染后续画笔和橡皮擦。
+            const ctx = raw.getContext("2d");
+            ctx.clearRect(0, 0, raw.width, raw.height);
+            ctx.drawImage(paint, 0, 0);
+            rawReadyRef.current = true;
+        }
+        return raw;
+    };
+    const refreshPreview = () => {
+        const paint = paintRef.current;
+        const raw = ensureRawCanvas();
+        if (!paint || !raw || !paint.width) return;
+        const w = paint.width;
+        const h = paint.height;
+        const rawPixels = raw.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+        const analysis = analyzeMaskPixels(w, h, rawPixels);
+        renderMaskPreview(paint, w, h, rawPixels, layer, rgb, analysis);
+    };
     const stroke = (from, to) => {
         const canvas = paintRef.current;
         if (!canvas) return;
-        const ctx = canvas.getContext("2d");
+        const raw = ensureRawCanvas();
+        if (!raw) return;
         const tools = toolsRef.current;
         const size = Math.max(1, Number(tools.brush) || 1);
-        ctx.save();
-        ctx.globalCompositeOperation = tools.erase ? "destination-out" : "source-over";
-        ctx.fillStyle = tools.erase ? "#000000" : color;
-        ctx.strokeStyle = ctx.fillStyle;
-        ctx.lineWidth = size;
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        ctx.beginPath();
-        ctx.arc(to.x, to.y, size / 2, 0, Math.PI * 2);
-        ctx.fill();
-        if (from) {
+        for (const target of [raw, canvas]) {
+            const ctx = target.getContext("2d");
+            ctx.save();
+            ctx.globalCompositeOperation = tools.erase ? "destination-out" : "source-over";
+            ctx.fillStyle = tools.erase ? "#000000" : color;
+            ctx.strokeStyle = ctx.fillStyle;
+            ctx.lineWidth = size;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
             ctx.beginPath();
-            ctx.moveTo(from.x, from.y);
-            ctx.lineTo(to.x, to.y);
-            ctx.stroke();
+            ctx.arc(to.x, to.y, size / 2, 0, Math.PI * 2);
+            ctx.fill();
+            if (from) {
+                ctx.beginPath();
+                ctx.moveTo(from.x, from.y);
+                ctx.lineTo(to.x, to.y);
+                ctx.stroke();
+            }
+            ctx.restore();
         }
-        ctx.restore();
+    };
+    const updateCursor = (e) => {
+        const canvas = paintRef.current;
+        if (!canvas || !canvas.width) return;
+        const rect = canvas.getBoundingClientRect();
+        const scale = rect.width > 0 ? rect.width / canvas.width : 1;
+        setCursor({ visible: true, left: e.clientX - rect.left, top: e.clientY - rect.top, scale });
+    };
+    const hideCursor = () => {
+        setCursor((prev) => (prev.visible ? { ...prev, visible: false } : prev));
     };
     const onPointerDown = (e) => {
         if (status !== "ready") return;
         e.preventDefault();
+        updateCursor(e);
         const canvas = paintRef.current;
         try {
             canvas.setPointerCapture(e.pointerId);
@@ -285,6 +438,7 @@ function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCan
         stroke(null, p);
     };
     const onPointerMove = (e) => {
+        updateCursor(e);
         if (!drawingRef.current) return;
         e.preventDefault();
         const p = posFromEvent(e);
@@ -300,10 +454,18 @@ function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCan
         } catch (err) {
             /* ignore */
         }
+        refreshPreview();
     };
     const clearAll = () => {
         const c = paintRef.current;
         if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
+        const raw = rawRef.current;
+        if (raw) {
+            raw.getContext("2d").clearRect(0, 0, raw.width, raw.height);
+            rawReadyRef.current = true;
+        } else {
+            rawReadyRef.current = false;
+        }
     };
     const apply = () => {
         const paint = paintRef.current;
@@ -313,25 +475,79 @@ function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCan
         }
         const w = paint.width;
         const h = paint.height;
-        const pixels = paint.getContext("2d").getImageData(0, 0, w, h).data;
-        const out = new ImageData(w, h);
+        const raw = rawReadyRef.current && rawRef.current ? rawRef.current : ensureRawCanvas();
+        if (!raw) {
+            onApply(layer, null);
+            return;
+        }
+        const pixels = raw.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+        const total = w * h;
+        const painted = new Uint8Array(total);
+        const borderReach = new Uint8Array(total);
         let any = false;
-        for (let i = 0; i < pixels.length; i += 4) {
-            const alpha = pixels[i + 3];
-            if (alpha >= 32) any = true;
-            // keep_mask：白=强制不透明。garbage_mask 在节点里是“白=允许保留，黑=强制清除”，
-            // 画板里用户涂的是“要清除的区域”，所以导出时反转成 255 - alpha。
-            const v = layer === "keep"
-                ? (alpha >= 16 ? alpha : 0)
-                : (alpha >= 16 ? 255 - alpha : 255);
-            out.data[i] = v;
-            out.data[i + 1] = v;
-            out.data[i + 2] = v;
-            out.data[i + 3] = 255;
+        for (let p = 0, i = 3; p < total; p += 1, i += 4) {
+            if (pixels[i] >= 32) {
+                painted[p] = 1;
+                any = true;
+            }
         }
         if (!any) {
             onApply(layer, null);
             return;
+        }
+        // 从画布四边对未涂抹区域做泛洪：能到达的是外部，不能到达的封闭区域是内部。
+        const queue = new Int32Array(total);
+        let head = 0;
+        let tail = 0;
+        const push = (idx) => {
+            if (idx < 0 || idx >= total || painted[idx] || borderReach[idx]) return;
+            borderReach[idx] = 1;
+            queue[tail++] = idx;
+        };
+        for (let x = 0; x < w; x += 1) {
+            push(x);
+            push((h - 1) * w + x);
+        }
+        for (let y = 0; y < h; y += 1) {
+            push(y * w);
+            push(y * w + w - 1);
+        }
+        while (head < tail) {
+            const idx = queue[head++];
+            const x = idx % w;
+            const y = (idx - x) / w;
+            if (x > 0) push(idx - 1);
+            if (x < w - 1) push(idx + 1);
+            if (y > 0) push(idx - w);
+            if (y < h - 1) push(idx + w);
+        }
+        let hasInner = false;
+        for (let p = 0; p < total; p += 1) {
+            if (!painted[p] && !borderReach[p]) {
+                hasInner = true;
+                break;
+            }
+        }
+        const out = new ImageData(w, h);
+        for (let p = 0, i = 0; p < total; p += 1, i += 4) {
+            const alpha = pixels[i + 3];
+            let v;
+            if (layer === "keep") {
+                // keep_mask：白=强制不透明。封闭轮廓内部自动补满；外部未涂抹保持透明。
+                if (painted[p]) v = alpha >= 16 ? alpha : 0;
+                else v = borderReach[p] ? 0 : 255;
+            } else if (hasInner) {
+                // garbage_mask：节点语义白=允许保留、黑=强制清除。画板红色=清除。
+                // 画出封闭轮廓时自动填充外部并清除：只有轮廓内部未被涂到的区域保持允许保留。
+                v = (!painted[p] && !borderReach[p]) ? 255 : 0;
+            } else {
+                // 未形成封闭区域时沿用普通画笔：只清除红色涂抹处，其余保持不动。
+                v = alpha >= 16 ? 255 - alpha : 255;
+            }
+            out.data[i] = v;
+            out.data[i + 1] = v;
+            out.data[i + 2] = v;
+            out.data[i + 3] = 255;
         }
         const canvas = document.createElement("canvas");
         canvas.width = w;
@@ -355,14 +571,14 @@ function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCan
         height: "auto",
         opacity: 0.55,
         touchAction: "none",
-        cursor: status === "ready" ? "crosshair" : "default",
+        cursor: status === "ready" ? "none" : "default",
     };
     const statusText = status === "error" ? error : "正在读取画面…";
     return h("div", { className: "space-y-3" },
         h("div", { style: { fontSize: 12, color: theme.node.text, lineHeight: "20px" } },
             layer === "keep"
-                ? "保留区遮罩 keep_mask：涂抹需要强制不透明的区域（如与背景同色而出现破洞的主体部位）。"
-                : "清除区 garbage_mask：涂抹要强制透明清除的区域（如背景残留、杂物），其余区域保持不动。"
+                ? "保留区遮罩 keep_mask：涂抹需要强制不透明的区域（如与背景同色而出现破洞的主体部位）。也可以画出封闭轮廓，松开画笔后会立即显示自动填充的内部，点应用时生效。"
+                : "清除区 garbage_mask：涂抹要强制透明清除的区域（如背景残留、杂物），其余区域保持不动。也可以画出封闭轮廓，松开画笔后会立即显示自动填充的外部并清除，轮廓内部保留；未闭合时只清除涂抹处。"
         ),
         h("div", { style: frameStyle },
             h("canvas", { ref: baseRef, style: { display: "block", width: "100%", height: "auto" } }),
@@ -372,8 +588,28 @@ function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCan
                 onPointerMove,
                 onPointerUp,
                 onPointerCancel: onPointerUp,
+                onPointerEnter: updateCursor,
+                onPointerLeave: (e) => { if (!drawingRef.current) hideCursor(); },
                 style: overlay,
             }),
+            status === "ready" && cursor.visible
+                ? h("div", {
+                    style: {
+                        position: "absolute",
+                        left: cursor.left,
+                        top: cursor.top,
+                        width: Math.max(4, brush * cursor.scale),
+                        height: Math.max(4, brush * cursor.scale),
+                        borderRadius: "50%",
+                        border: `1px ${erase ? "dashed" : "solid"} ${color}`,
+                        background: `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${erase ? 0.08 : 0.25})`,
+                        boxShadow: "0 0 0 1px rgba(0,0,0,0.55)",
+                        transform: "translate(-50%, -50%)",
+                        pointerEvents: "none",
+                        zIndex: 2,
+                    },
+                })
+                : null,
             status !== "ready"
                 ? h("div", { style: { position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, textAlign: "center", color: status === "error" ? "#fca5a5" : "#e5e7eb", fontSize: 12, background: "rgba(0,0,0,0.6)" } }, statusText)
                 : null
@@ -386,7 +622,7 @@ function MaskPainter({ layer, theme, src, frameTime, initialMask, onApply, onCan
             h("span", { style: { fontSize: 12, color: theme.node.text, width: 44 } }, `${brush}px`)
         ),
         h("div", { style: { fontSize: 11, color: theme.node.muted, lineHeight: "18px" } },
-            "遮罩整段视频共用（静态）。可先在参数窗口把预览视频停到合适画面再点「绘制」。绿色画笔=强制保留不透明，红色画笔=强制透明清除。"
+            "遮罩整段视频共用（静态）。可先在参数窗口把预览视频停到合适画面再点「绘制」。绿色画笔=强制保留不透明，红色画笔=强制透明清除。封闭轮廓在松开画笔后立即预览填充：保留区补满内部，清除区填满外部并清除，应用遮罩时生效。"
         ),
         h("div", { className: "flex justify-end gap-2" },
             h(Button, { onClick: onCancel }, "返回"),
@@ -488,8 +724,8 @@ function AutoKeyDialog({ host, payload, open, close }) {
             h("div", { style: { fontSize: 11, color: theme.node.muted, lineHeight: "18px", marginBottom: 6 } },
                 "整段视频共用一张遮罩；在某个画面时刻涂抹后，所有帧都按同一区域生效。"
             ),
-            maskRow("keep", "保留区 keep_mask", "强制不透明 · 保护与背景同色的部位", keepMask),
-            maskRow("garbage", "清除区 garbage_mask", "强制透明 · 清掉背景残留 / 杂物", garbageMask)
+        maskRow("keep", "保留区 keep_mask", "强制不透明 · 自动填充内部：画出封闭轮廓，松开画笔立即预览圈内补满，应用时生效", keepMask),
+        maskRow("garbage", "清除区 garbage_mask", "强制透明 · 自动填充外部：画出封闭轮廓，松开画笔立即预览清掉圈外、圈内保留，应用时生效（未闭合时只清除涂抹处）", garbageMask)
         ),
         sliderRow("screen_gain", "抠像强度（残留背景雾时调高）", 0.5, 2.0, 0.05, "主强度"),
         sliderRow("clip_black", "去雾阈值（清除残留薄雾）", 0, 0.5, 0.005),
@@ -709,7 +945,7 @@ async function runAutoKey(node, host, params, masks) {
 
 export const id = "video-auto-key";
 export const name = "视频自动抠图";
-export const version = "1.0.4";
+export const version = "1.0.7";
 export const inject = ["canvas"];
 
 export function apply(ctx) {
